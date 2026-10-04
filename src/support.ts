@@ -5,6 +5,12 @@ export function isClangdWasmSupported(): boolean {
   if (typeof SharedWorker !== "function" || typeof WebAssembly === "undefined") {
     return false;
   }
+  if (
+    typeof navigator === "undefined" ||
+    typeof navigator.locks?.request !== "function"
+  ) {
+    return false;
+  }
   const wasm = WebAssembly as typeof WebAssembly & {
     Suspending?: unknown;
     promising?: unknown;

@@ -44,6 +44,7 @@ interface RuntimeCallbacks {
 interface AttachMessage {
   assets: RuntimeAssets;
   compilerArguments: string[];
+  lock: string;
   type: "algopro/clangd-attach";
   uri: string;
 }
@@ -115,6 +116,7 @@ class ClangdBroker {
     this.sessions.add(session);
     port.onmessage = (event) => this.handlePortMessage(session, event.data);
     port.start();
+    void navigator.locks.request(message.lock, () => this.detach(session));
 
     void this.ensureBackend()
       .then(() => {
@@ -573,6 +575,8 @@ function isAttachMessage(value: unknown): value is AttachMessage {
     isRuntimeAssets(value.assets) &&
     "uri" in value &&
     typeof value.uri === "string" &&
+    "lock" in value &&
+    typeof value.lock === "string" &&
     "compilerArguments" in value &&
     Array.isArray(value.compilerArguments) &&
     value.compilerArguments.every((argument) => typeof argument === "string")

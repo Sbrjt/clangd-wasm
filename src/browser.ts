@@ -57,6 +57,18 @@ export async function openClangdSession(
   if (!isClangdWasmSupported()) {
     throw new Error("Local C++ language services are not supported here");
   }
+  // The worker detaches this session when the lock is released, which also
+  // happens when the page closes or reloads without calling dispose().
+  const lock = `algopro-clangd-session-${crypto.randomUUID()}`;
+  let releaseLock!: () => void;
+  await new Promise<void>((held) => {
+    void navigator.locks.request(lock, () => {
+      held();
+      return new Promise<void>((release) => {
+        releaseLock = release;
+      });
+    });
+  });
   const worker = new SharedWorker(workerUrl, {
     name: "algopro-clangd",
     type: "module",
@@ -114,6 +126,7 @@ export async function openClangdSession(
       port.postMessage({
         type: "algopro/clangd-attach",
         assets,
+        lock,
         compilerArguments: normalizeCompilerArguments(
           options.compilerArguments,
         ),
@@ -126,6 +139,7 @@ export async function openClangdSession(
     port.removeEventListener("messageerror", messageFailed);
     port.postMessage({ type: "algopro/clangd-detach" });
     port.close();
+    releaseLock();
     throw error;
   }
 
@@ -141,6 +155,7 @@ export async function openClangdSession(
       port.removeEventListener("messageerror", messageFailed);
       port.postMessage({ type: "algopro/clangd-detach" });
       port.close();
+      releaseLock();
     },
   };
 }
