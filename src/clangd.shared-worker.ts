@@ -116,6 +116,7 @@ class ClangdBroker {
     this.sessions.add(session);
     port.onmessage = (event) => this.handlePortMessage(session, event.data);
     port.start();
+    port.postMessage({ type: "algopro/clangd-attached" });
     void navigator.locks.request(message.lock, () => this.detach(session));
 
     void this.ensureBackend()

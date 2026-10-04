@@ -14,6 +14,10 @@ export interface ClangdSession {
   port: MessagePort;
 }
 
+interface AttachedMessage {
+  type: "algopro/clangd-attached";
+}
+
 interface ReadyMessage {
   type: "algopro/clangd-ready";
 }
@@ -27,6 +31,8 @@ interface ClosedMessage {
   message: string;
   type: "algopro/clangd-closed";
 }
+
+const ATTACH_TIMEOUT_MS = 10_000;
 
 const assets = {
   compileConfigUrl: new URL(
@@ -104,13 +110,16 @@ export async function openClangdSession(
         finish(() => reject(new DOMException("Aborted", "AbortError")));
       const onMessage = (event: MessageEvent<unknown>) => {
         const message = event.data;
+        if (isAttached(message)) clearTimeout(attachTimer);
         if (isReady(message)) finish(resolve);
         if (isError(message)) finish(() => reject(new Error(message.message)));
       };
       const cleanup = () => {
+        clearTimeout(attachTimer);
         options.signal?.removeEventListener("abort", abort);
         port.removeEventListener("message", onMessage);
       };
+      let attachTimer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
       const finish = (callback: () => void) => {
         if (settled) return;
@@ -123,6 +132,13 @@ export async function openClangdSession(
       options.signal?.addEventListener("abort", abort, { once: true });
       port.addEventListener("message", onMessage);
       void closed.then((error) => finish(() => reject(error)));
+      attachTimer = setTimeout(
+        () =>
+          finish(() =>
+            reject(new Error("Local C++ language service did not respond")),
+          ),
+        ATTACH_TIMEOUT_MS,
+      );
       port.postMessage({
         type: "algopro/clangd-attach",
         assets,
@@ -168,6 +184,15 @@ function isClosed(value: unknown): value is ClosedMessage {
     value.type === "algopro/clangd-closed" &&
     "message" in value &&
     typeof value.message === "string"
+  );
+}
+
+function isAttached(value: unknown): value is AttachedMessage {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    value.type === "algopro/clangd-attached"
   );
 }
 
