@@ -5,13 +5,16 @@ import {
   type ResponseMessage,
 } from "vscode-jsonrpc/lib/common/messages.js";
 
-interface RuntimeAssets {
-  compileConfigUrl: string;
-  dataUrl: string;
-  indexUrl: string;
-  runtimeUrl: string;
-  wasmUrl: string;
-}
+const assets = {
+  compileConfigUrl: new URL(
+    "../assets/clangd-compile-config.json",
+    import.meta.url,
+  ).href,
+  dataUrl: new URL("../assets/headers.data", import.meta.url).href,
+  indexUrl: new URL("../assets/system.index", import.meta.url).href,
+  runtimeUrl: new URL("../assets/clangd-runtime.mjs", import.meta.url).href,
+  wasmUrl: new URL("../assets/clangd.wasm", import.meta.url).href,
+};
 
 interface EmscriptenModule {
   FS: {
@@ -40,7 +43,6 @@ interface RuntimeCallbacks {
 }
 
 interface AttachMessage {
-  assets: RuntimeAssets;
   compilerArguments: string[];
   lock: string;
   type: "algopro/clangd-attach";
@@ -85,7 +87,6 @@ const FORWARDED_SERVER_CAPABILITIES = [
 
 /** One native clangd runtime, multiplexed over all connected MessagePorts. */
 class ClangdBroker {
-  private assets: RuntimeAssets | null = null;
   private backend: Promise<void> | null = null;
   private backendInitializationDone: ((error?: Error) => void) | null = null;
   private backendInitializeResult: {
@@ -101,7 +102,6 @@ class ClangdBroker {
   private nextSessionId = 0;
 
   attach(port: MessagePort, message: AttachMessage) {
-    this.assets ??= message.assets;
     const sessionId = ++this.nextSessionId;
     const internalPath = `/sessions/${sessionId}/main.cpp`;
     const session: Session = {
@@ -154,7 +154,7 @@ class ClangdBroker {
   }
 
   private async startBackend(generation: number) {
-    const runtime = await createClangdRuntime(this.assets!, {
+    const runtime = await createClangdRuntime({
       onMessage: (message) => {
         if (generation === this.generation) {
           this.handleBackendMessage(message);
@@ -569,8 +569,6 @@ function isAttachMessage(value: unknown): value is AttachMessage {
     value !== null &&
     "type" in value &&
     value.type === "algopro/clangd-attach" &&
-    "assets" in value &&
-    isRuntimeAssets(value.assets) &&
     "uri" in value &&
     typeof value.uri === "string" &&
     "lock" in value &&
@@ -581,23 +579,7 @@ function isAttachMessage(value: unknown): value is AttachMessage {
   );
 }
 
-function isRuntimeAssets(value: unknown): value is RuntimeAssets {
-  if (typeof value !== "object" || value === null) return false;
-  return [
-    "compileConfigUrl",
-    "dataUrl",
-    "indexUrl",
-    "runtimeUrl",
-    "wasmUrl",
-  ].every(
-    (key) =>
-      key in value &&
-      typeof (value as Record<string, unknown>)[key] === "string",
-  );
-}
-
 async function createClangdRuntime(
-  assets: RuntimeAssets,
   options: RuntimeCallbacks,
 ): Promise<ClangdRuntime> {
   const pending: string[] = [];

@@ -16,28 +16,6 @@ export interface ClangdSession {
 
 const ATTACH_TIMEOUT_MS = 10_000;
 
-const assets = {
-  compileConfigUrl: new URL(
-    "../assets/clangd-compile-config.json",
-    import.meta.url,
-  ).href,
-  dataUrl: new URL("../assets/headers.data", import.meta.url).href,
-  indexUrl: new URL("../assets/system.index", import.meta.url).href,
-  runtimeUrl: new URL("../assets/clangd-runtime.mjs", import.meta.url).href,
-  wasmUrl: new URL("../assets/clangd.wasm", import.meta.url).href,
-};
-const workerUrl = new URL("./clangd.shared-worker.js", import.meta.url);
-workerUrl.searchParams.set(
-  "assets",
-  [
-    assets.compileConfigUrl,
-    assets.dataUrl,
-    assets.indexUrl,
-    assets.runtimeUrl,
-    assets.wasmUrl,
-  ].join("|"),
-);
-
 /** Opens one document session on the package's singleton clangd SharedWorker. */
 export async function openClangdSession(
   options: OpenClangdSessionOptions,
@@ -51,10 +29,11 @@ export async function openClangdSession(
     options.compilerArguments,
   );
 
-  const worker = new SharedWorker(workerUrl, {
-    name: "algopro-clangd",
-    type: "module",
-  });
+  // The URL must stay inline for bundlers to detect and bundle the worker.
+  const worker = new SharedWorker(
+    new URL("./clangd.shared-worker.js", import.meta.url),
+    { name: "algopro-clangd", type: "module" },
+  );
   const port = worker.port;
   const life = new AbortController();
   const opened = deferred<void>();
@@ -136,7 +115,6 @@ export async function openClangdSession(
     );
     port.postMessage({
       type: "algopro/clangd-attach",
-      assets,
       lock,
       compilerArguments,
       uri: options.uri,
