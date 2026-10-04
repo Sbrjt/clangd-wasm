@@ -53,6 +53,7 @@ interface Session {
   externalUri: string;
   internalPath: string;
   internalUri: string;
+  opened: boolean;
   port: MessagePort;
 }
 
@@ -85,17 +86,17 @@ const FORWARDED_SERVER_CAPABILITIES = [
 /** One native clangd runtime, multiplexed over all connected MessagePorts. */
 class ClangdBroker {
   private assets: RuntimeAssets | null = null;
-  private backendReady: Promise<void> | null = null;
-  private backendFailure: Error | null = null;
+  private backend: Promise<void> | null = null;
   private backendInitializeResult: {
     capabilities?: Record<string, any>;
   } | null = null;
   private readonly requestOwners = new Map<JsonRpcId, RequestOwner>();
+  private generation = 0;
+  private previousStop: Promise<void> = Promise.resolve();
   private runtime: ClangdRuntime | null = null;
   private readonly sessions = new Set<Session>();
   private nextRequestId = 0;
   private nextSessionId = 0;
-  private stopRequested = false;
 
   attach(port: MessagePort, message: AttachMessage) {
     this.assets ??= message.assets;
@@ -107,6 +108,7 @@ class ClangdBroker {
       externalUri: message.uri,
       internalPath,
       internalUri: `file://${internalPath}`,
+      opened: false,
     };
     this.sessions.add(session);
     port.onmessage = (event) => this.handlePortMessage(session, event.data);
@@ -122,40 +124,46 @@ class ClangdBroker {
       })
       .catch((error) => {
         if (!this.sessions.has(session)) return;
-        this.detach(session);
         port.postMessage({
           type: "algopro/clangd-error",
           message:
             error instanceof Error ? error.message : "Failed to start clangd",
         });
+        this.detach(session);
       });
   }
 
-  private async ensureBackend() {
-    if (this.backendFailure) {
-      throw this.backendFailure;
-    }
-    if (!this.backendReady) {
-      this.stopRequested = false;
-      this.backendReady = this.startBackend();
+  private ensureBackend() {
+    if (!this.backend) {
+      const generation = ++this.generation;
+      const backend = this.previousStop.then(() =>
+        this.startBackend(generation),
+      );
+      this.backend = backend;
+      void backend.catch(() => {
+        if (this.backend === backend) this.resetBackend();
+      });
     }
 
-    return this.backendReady;
+    return this.backend;
   }
 
-  private async startBackend() {
-    let runtime: ClangdRuntime | null = null;
+  private async startBackend(generation: number) {
+    const runtime = await createClangdRuntime(this.assets!, {
+      onMessage: (message) => {
+        if (generation === this.generation) {
+          this.handleBackendMessage(message);
+        }
+      },
+      onError: (error) => {
+        if (generation === this.generation) this.failBackend(error);
+      },
+    });
     try {
-      const createdRuntime = await createClangdRuntime(this.assets!, {
-        onMessage: (message) => this.handleBackendMessage(message),
-        onError: (error) => this.failBackend(error),
-      });
-      runtime = createdRuntime;
-      if (this.stopRequested || this.sessions.size === 0) {
-        await createdRuntime.stop();
+      if (generation !== this.generation) {
         throw new Error("Local C++ language service was closed while starting");
       }
-      this.runtime = createdRuntime;
+      this.runtime = runtime;
 
       await new Promise<void>((resolve, reject) => {
         const done = (error?: Error) => {
@@ -167,7 +175,7 @@ class ClangdBroker {
           }
         };
         this.backendInitializationDone = done;
-        createdRuntime.send({
+        runtime.send({
           jsonrpc: "2.0",
           id: BACKEND_INITIALIZE_ID,
           method: "initialize",
@@ -241,15 +249,18 @@ class ClangdBroker {
           },
         });
       });
-      createdRuntime.send({
+      runtime.send({
         jsonrpc: "2.0",
         method: "initialized",
         params: {},
       });
     } catch (error) {
       if (this.runtime === runtime) this.runtime = null;
-      this.backendReady = null;
-      await runtime?.stop().catch(() => undefined);
+      try {
+        await runtime.stop();
+      } catch {
+        // The module may already be aborted.
+      }
       throw error;
     }
   }
@@ -257,6 +268,7 @@ class ClangdBroker {
   private backendInitializationDone: ((error?: Error) => void) | null = null;
 
   private handlePortMessage(session: Session, message: unknown) {
+    if (!this.sessions.has(session)) return;
     if (!isJsonRpcMessage(message)) {
       if (
         typeof message === "object" &&
@@ -276,9 +288,7 @@ class ClangdBroker {
           id: message.id,
           error: {
             code: -32603,
-            message:
-              this.backendFailure?.message ??
-              "Local C++ language service is not running",
+            message: "Local C++ language service is not running",
           },
         });
       }
@@ -318,6 +328,7 @@ class ClangdBroker {
       Message.isNotification(message) &&
       message.method === "textDocument/didOpen"
     ) {
+      session.opened = true;
       this.setCompileCommand(session);
     }
 
@@ -457,41 +468,48 @@ class ClangdBroker {
     if (!this.sessions.delete(session)) {
       return;
     }
+    session.port.onmessage = null;
     for (const [id, owner] of this.requestOwners) {
-      if (owner.session === session) {
-        this.requestOwners.delete(id);
-      }
+      if (owner.session !== session) continue;
+      this.requestOwners.delete(id);
+      this.runtime?.send({
+        jsonrpc: "2.0",
+        method: "$/cancelRequest",
+        params: { id },
+      });
     }
-    this.runtime?.send({
-      jsonrpc: "2.0",
-      method: "textDocument/didClose",
-      params: { textDocument: { uri: session.internalUri } },
-    });
+    if (session.opened) {
+      this.runtime?.send({
+        jsonrpc: "2.0",
+        method: "textDocument/didClose",
+        params: { textDocument: { uri: session.internalUri } },
+      });
+    }
     if (this.sessions.size === 0) {
-      void this.stop();
+      this.resetBackend();
     }
   }
 
-  private async stop() {
-    this.stopRequested = true;
+  private resetBackend() {
+    this.generation++;
     this.backendInitializationDone?.(
       new Error("Local C++ language service was closed while starting"),
     );
-    const runtime = this.runtime;
+    const { backend, runtime } = this;
+    this.backend = null;
     this.runtime = null;
-    this.backendReady = null;
-    this.backendFailure = null;
     this.backendInitializeResult = null;
     this.requestOwners.clear();
-    if (runtime) {
-      await runtime.stop();
-    }
+    // A new runtime must not start before the old one has fully stopped: they
+    // share the global message hooks.
+    this.previousStop = this.previousStop
+      .then(() => backend?.catch(() => undefined))
+      .then(() => runtime?.stop())
+      .catch(() => undefined);
   }
 
   private failBackend(error: Error) {
     console.error("[clangd-wasm] runtime failed", error);
-    this.backendFailure = error;
-    this.runtime = null;
     this.backendInitializationDone?.(error);
     for (const owner of this.requestOwners.values()) {
       owner.session.port.postMessage({
@@ -506,8 +524,10 @@ class ClangdBroker {
         type: "algopro/clangd-closed",
         message: error.message,
       });
+      session.port.onmessage = null;
     }
     this.sessions.clear();
+    this.resetBackend();
   }
 }
 
