@@ -29,11 +29,12 @@ const session = await openClangdSession({
 ```
 
 `session.port` is a JSON-RPC `MessagePort`; `session.dispose()` only detaches
-that document. The package resolves generated WASM/data/index URLs through its
-bundler-aware worker modules. The runtime requires `SharedWorker` and WebAssembly
-JSPI; `openClangdSession()` rejects before starting a worker when either is
-unavailable. Applications can check the same requirement without loading the
-worker or its assets:
+that document. The runtime stays alive for a short idle period after the last
+session, so switching documents does not restart it. The package resolves
+generated WASM/data/index URLs through its bundler-aware worker modules. The
+runtime requires `SharedWorker` and WebAssembly JSPI; `openClangdSession()`
+rejects before starting a worker when either is unavailable. Applications can
+check the same requirement without loading the worker or its assets:
 
 ```ts
 import { isClangdWasmSupported } from "@algoproclub/clangd-wasm/support";

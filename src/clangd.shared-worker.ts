@@ -70,6 +70,7 @@ type JsonRpcMessage =
   | ResponseMessage;
 
 const BACKEND_INITIALIZE_ID = "algopro/clangd-initialize";
+const IDLE_STOP_MS = 60_000;
 const FORWARDED_SERVER_CAPABILITIES = [
   "completionProvider",
   "definitionProvider",
@@ -92,6 +93,7 @@ class ClangdBroker {
   } | null = null;
   private readonly requestOwners = new Map<JsonRpcId, RequestOwner>();
   private generation = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private previousStop: Promise<void> = Promise.resolve();
   private runtime: ClangdRuntime | null = null;
   private readonly sessions = new Set<Session>();
@@ -134,6 +136,7 @@ class ClangdBroker {
   }
 
   private ensureBackend() {
+    clearTimeout(this.idleTimer);
     if (!this.backend) {
       const generation = ++this.generation;
       const backend = this.previousStop.then(() =>
@@ -486,11 +489,15 @@ class ClangdBroker {
       });
     }
     if (this.sessions.size === 0) {
-      this.resetBackend();
+      clearTimeout(this.idleTimer);
+      this.idleTimer = setTimeout(() => {
+        if (this.sessions.size === 0) this.resetBackend();
+      }, IDLE_STOP_MS);
     }
   }
 
   private resetBackend() {
+    clearTimeout(this.idleTimer);
     this.generation++;
     this.backendInitializationDone?.(
       new Error("Local C++ language service was closed while starting"),
