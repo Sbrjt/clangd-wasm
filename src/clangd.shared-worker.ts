@@ -1,5 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 import {
   Message,
   type NotificationMessage,
@@ -89,6 +87,7 @@ const FORWARDED_SERVER_CAPABILITIES = [
 class ClangdBroker {
   private assets: RuntimeAssets | null = null;
   private backend: Promise<void> | null = null;
+  private backendInitializationDone: ((error?: Error) => void) | null = null;
   private backendInitializeResult: {
     capabilities?: Record<string, any>;
   } | null = null;
@@ -270,8 +269,6 @@ class ClangdBroker {
       throw error;
     }
   }
-
-  private backendInitializationDone: ((error?: Error) => void) | null = null;
 
   private handlePortMessage(session: Session, message: unknown) {
     if (!this.sessions.has(session)) return;
@@ -605,9 +602,11 @@ async function createClangdRuntime(
 ): Promise<ClangdRuntime> {
   const pending: string[] = [];
   let wake: (() => void) | null = null;
-  let stopped = false;
-  let run: Promise<unknown> | null = null;
   let stopping: Promise<void> | null = null;
+  const wakeLoop = () => {
+    wake?.();
+    wake = null;
+  };
 
   Object.assign(globalThis, {
     __algoproClangdPostMessage(message: string) {
@@ -619,10 +618,7 @@ async function createClangdRuntime(
         wake = () => resolve(pending.shift() ?? null);
       });
     },
-    __algoproClangdWakeMessageLoop() {
-      wake?.();
-      wake = null;
-    },
+    __algoproClangdWakeMessageLoop: wakeLoop,
   });
 
   const generated = (await import(
@@ -672,13 +668,12 @@ async function createClangdRuntime(
     new Uint8Array(await indexResponse.arrayBuffer()),
   );
 
-  const runResult = module.ccall("clangd_wasm_run", "number", [], [], {
-    async: true,
-  });
-  run = Promise.resolve(runResult);
+  const run = Promise.resolve(
+    module.ccall("clangd_wasm_run", "number", [], [], { async: true }),
+  );
   void run.then(
     (exitCode) => {
-      if (!stopped) {
+      if (!stopping) {
         options.onError(
           new Error(
             `clangd terminated unexpectedly with exit code ${String(exitCode)}`,
@@ -687,7 +682,7 @@ async function createClangdRuntime(
       }
     },
     (error) => {
-      if (!stopped) {
+      if (!stopping) {
         options.onError(
           error instanceof Error ? error : new Error(String(error)),
         );
@@ -707,20 +702,17 @@ async function createClangdRuntime(
     ],
     send(message) {
       pending.push(JSON.stringify(message));
-      wake?.();
-      wake = null;
+      wakeLoop();
       setTimeout(reportHeapGrowth, 0);
     },
     stop() {
       if (!stopping) {
-        stopped = true;
-        module.ccall("clangd_wasm_stop", null, [], []);
-        wake?.();
-        wake = null;
-        stopping = Promise.resolve(run).then(
+        stopping = run.then(
           () => undefined,
           () => undefined,
         );
+        module.ccall("clangd_wasm_stop", null, [], []);
+        wakeLoop();
       }
       return stopping;
     },
