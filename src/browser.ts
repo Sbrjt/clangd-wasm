@@ -3,6 +3,11 @@ import { isClangdWasmSupported } from "./support.js";
 
 export interface OpenClangdSessionOptions {
   compilerArguments?: string | readonly string[];
+  /**
+   * Hidden source compiled before the document, as if force-included with
+   * `-include`. Document positions are unaffected.
+   */
+  prelude?: string;
   signal?: AbortSignal;
   uri: string;
 }
@@ -117,6 +122,7 @@ export async function openClangdSession(
       type: "algopro/clangd-attach",
       lock,
       compilerArguments,
+      prelude: options.prelude ?? "",
       uri: options.uri,
     });
     await opened.promise;

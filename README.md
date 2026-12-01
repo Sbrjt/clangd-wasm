@@ -56,6 +56,17 @@ operations that are unsuitable for language-server parsing.
 string array. String parsing handles quotes and backslash escapes without shell
 expansion.
 
+`prelude` is hidden source compiled before the document, as if passed with
+`-include`. Use it for code a judge adds implicitly; document positions stay
+unchanged:
+
+```ts
+await openClangdSession({
+  uri,
+  prelude: "#include <bits/stdc++.h>\nusing namespace std;\n",
+});
+```
+
 ## Release inputs
 
 `build/config.env` pins LLVM 23.1.1, Emscripten 6.0.9, AArch64 Linux and

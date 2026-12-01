@@ -35,6 +35,7 @@ interface ClangdRuntime {
   compilerCommandPrefix: string[];
   send(message: JsonRpcMessage): void;
   stop(): Promise<void>;
+  writeFile(path: string, contents: string): void;
 }
 
 interface RuntimeCallbacks {
@@ -45,6 +46,7 @@ interface RuntimeCallbacks {
 interface AttachMessage {
   compilerArguments: string[];
   lock: string;
+  prelude: string;
   type: "algopro/clangd-attach";
   uri: string;
 }
@@ -52,10 +54,12 @@ interface AttachMessage {
 interface Session {
   compilerArguments: string[];
   externalUri: string;
+  id: number;
   internalPath: string;
   internalUri: string;
   opened: boolean;
   port: MessagePort;
+  prelude: string;
 }
 
 interface RequestOwner {
@@ -108,9 +112,11 @@ class ClangdBroker {
       port,
       compilerArguments: message.compilerArguments,
       externalUri: message.uri,
+      id: sessionId,
       internalPath,
       internalUri: `file://${internalPath}`,
       opened: false,
+      prelude: message.prelude,
     };
     this.sessions.add(session);
     port.onmessage = (event) => this.handlePortMessage(session, event.data);
@@ -391,6 +397,9 @@ class ClangdBroker {
     if (!this.runtime) {
       return;
     }
+    // Kept outside main.cpp so document positions need no translation.
+    const preludePath = `/sessions/${session.id}/prelude.hpp`;
+    if (session.prelude) this.runtime.writeFile(preludePath, session.prelude);
     this.runtime.send({
       jsonrpc: "2.0",
       method: "workspace/didChangeConfiguration",
@@ -402,6 +411,7 @@ class ClangdBroker {
               compilationCommand: [
                 ...this.runtime.compilerCommandPrefix,
                 "-std=c++20",
+                ...(session.prelude ? ["-include", preludePath] : []),
                 ...session.compilerArguments,
                 session.internalPath,
               ],
@@ -573,6 +583,8 @@ function isAttachMessage(value: unknown): value is AttachMessage {
     typeof value.uri === "string" &&
     "lock" in value &&
     typeof value.lock === "string" &&
+    "prelude" in value &&
+    typeof value.prelude === "string" &&
     "compilerArguments" in value &&
     Array.isArray(value.compilerArguments) &&
     value.compilerArguments.every((argument) => typeof argument === "string")
@@ -682,6 +694,10 @@ async function createClangdRuntime(
         directory,
       ]),
     ],
+    writeFile(path, contents) {
+      module.FS.mkdirTree(path.slice(0, path.lastIndexOf("/")));
+      module.FS.writeFile(path, new TextEncoder().encode(contents));
+    },
     send(message) {
       pending.push(JSON.stringify(message));
       wakeLoop();
